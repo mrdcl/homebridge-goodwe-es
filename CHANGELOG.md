@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+- **Manual data rescue for history gaps** (Homebridge host, plugin or inverter offline). The inverter keeps no history readable over the LAN, so the rescue uses, in order:
+  1. 1-minute power curves from GoodWe's **SEMS+** cloud (optional; account in *Rescate de datos → Cuenta SEMS+*),
+  2. SEMS+ daily totals for days without a curve (absurd cloud values are ignored),
+  3. the inverter's lifetime PV counter: solar energy produced during the gap that no other source explains, spread over the gap's daylight hours.
+- Start it from the dashboard (*Rescatar datos*, which lists the gaps of the last 92 days) or the *Rescatar datos* button on the settings page. Runs in the background; `GET /api/gaps`, `GET /api/rescue`, `POST /api/rescue {from, to}` (same-origin only, max 92 days).
+- **Rescued data is marked**: readings get `source = 'sems'`, days get a `rescue` marker. The dashboard shades rescued time in the power chart, adds an *Origen* column (Local, SEMS+ curva, SEMS+ diario, Estimado) to the daily table and a dot on the daily chart; both CSV exports gain an `origen` column. Running the rescue again recomputes instead of adding twice. Local readings always win over cloud ones.
+- The database is migrated automatically (two new nullable columns).
+
 ## 1.4.0
 - **The web dashboard is now opt-in** (`web.enabled` defaults to `false`). If you use the dashboard, the CSV export or the test buttons on the settings page, turn it on in *Panel web*. Configs that already set `"enabled": true` are unaffected.
 - `POST` actions (test notification, HomeKit test) only accept requests whose `Origin` is the same local host (the dashboard or the Homebridge UI), so a third-party web page cannot trigger them through your browser.

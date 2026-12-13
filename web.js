@@ -9,6 +9,49 @@ const { openDatabase, dayKey, dayStart, READING_COLUMNS, DAILY_COLUMNS } = requi
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CSV_CHUNK = 64 * 1024;
 const MAX_CHART_POINTS = 2000;
+const MAX_BODY_BYTES = 4096;
+
+// Small JSON body for POST actions.
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim();
+      try {
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(Object.assign(new Error('invalid JSON'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+// 'local', 'local+sems-curve', 'counters', ... for the CSV.
+function originLabel(marker) {
+  if (!marker?.src?.length) {
+    return 'local';
+  }
+  return [...(marker.created ? [] : ['local']), ...marker.src].join('+');
+}
+
+function parseRescue(text) {
+  try {
+    return JSON.parse(text || 'null');
+  } catch {
+    return null;
+  }
+}
 
 function isPrivateAddress(addr = '') {
   const a = addr.replace(/^::ffff:/, '');
@@ -79,6 +122,7 @@ class WebServer {
     this.getStatus = options.getStatus;
     this.onTestAlert = options.onTestAlert;
     this.onTestHomeKit = options.onTestHomeKit;
+    this.rescuer = options.rescuer; // undefined when history is disabled
     this.log = options.log || console;
     this.page = fs.readFileSync(path.join(__dirname, 'web', 'index.html'));
     this.db = undefined;
@@ -89,7 +133,7 @@ class WebServer {
       this.handle(req, res).catch((err) => {
         this.log.warn(`Web: ${req.method} ${req.url} failed: ${err.message}`);
         if (!res.headersSent) {
-          this.json(res, 500, { error: err.message });
+          this.json(res, err.status || 500, { error: err.message });
         } else {
           res.destroy();
         }
@@ -209,12 +253,30 @@ class WebServer {
       case 'POST /api/test-homekit':
         this.json(res, 200, this.onTestHomeKit(), cors);
         return;
+      case 'GET /api/gaps':
+        this.json(res, 200, { gaps: this.needRescuer().listGaps(Number(q.days) || 31), ...this.rescuer.status() }, cors);
+        return;
+      case 'GET /api/rescue':
+        this.json(res, 200, this.needRescuer().status(), cors);
+        return;
+      case 'POST /api/rescue': {
+        const body = await readJson(req);
+        this.json(res, 200, this.needRescuer().start({ from: String(body.from || ''), to: String(body.to || '') }), cors);
+        return;
+      }
       case 'GET /favicon.ico':
         res.writeHead(204).end();
         return;
       default:
         this.json(res, 404, { error: 'not found' });
     }
+  }
+
+  needRescuer() {
+    if (!this.rescuer) {
+      throw Object.assign(new Error('history disabled'), { status: 404 });
+    }
+    return this.rescuer;
   }
 
   // Unix-second range from ?hours=N or ?from=YYYY-MM-DD&to=YYYY-MM-DD (inclusive days).
@@ -238,7 +300,8 @@ class WebServer {
         ROUND(AVG(ppv)) AS ppv, ROUND(AVG(house)) AS house, ROUND(AVG(pgrid)) AS pgrid,
         ROUND(AVG(pbattery)) AS pbattery, ROUND(AVG(soc), 1) AS soc,
         MAX(temp_inverter) AS temp_inverter, MAX(temp_battery) AS temp_battery,
-        ROUND(MIN(vgrid), 1) AS vgrid
+        ROUND(MIN(vgrid), 1) AS vgrid,
+        MAX(source IS NOT NULL) AS rescued
       FROM readings WHERE ts >= :from AND ts < :to
       GROUP BY t ORDER BY t`).all({ step, from, to });
     return { from, to, step, rows };
@@ -254,7 +317,8 @@ class WebServer {
     }
     const rows = this.database()
       .prepare('SELECT * FROM daily WHERE day >= ? AND day <= ? ORDER BY day')
-      .all(from, to);
+      .all(from, to)
+      .map((r) => ({ ...r, rescue: parseRescue(r.rescue) }));
     return { from, to, rows };
   }
 
@@ -283,16 +347,16 @@ class WebServer {
 
     if (type === 'raw') {
       const cols = READING_COLUMNS.map(([c]) => c);
-      stmt = db.prepare(`SELECT ts, ${cols.join(', ')} FROM readings WHERE ts >= ? AND ts < ? ORDER BY ts`);
+      stmt = db.prepare(`SELECT ts, ${cols.join(', ')}, source FROM readings WHERE ts >= ? AND ts < ? ORDER BY ts`);
       params = [dayStart(fromDay), dayStart(nextDay(toDay))];
-      header = ['fecha_hora', 'ts', ...cols];
-      toLine = (r) => [localTimestamp(r.ts), r.ts, ...cols.map((c) => num(r[c]))].join(sep);
+      header = ['fecha_hora', 'ts', ...cols, 'origen'];
+      toLine = (r) => [localTimestamp(r.ts), r.ts, ...cols.map((c) => num(r[c])), r.source || 'local'].join(sep);
     } else if (type === 'daily') {
       const cols = DAILY_COLUMNS.map(([c]) => c).filter((c) => !['e_total_start', 'e_load_total_start', 'updated_at'].includes(c));
-      stmt = db.prepare(`SELECT day, ${cols.join(', ')} FROM daily WHERE day >= ? AND day <= ? ORDER BY day`);
+      stmt = db.prepare(`SELECT day, ${cols.join(', ')}, rescue FROM daily WHERE day >= ? AND day <= ? ORDER BY day`);
       params = [fromDay, toDay];
-      header = ['dia', ...cols];
-      toLine = (r) => [r.day, ...cols.map((c) => num(r[c]))].join(sep);
+      header = ['dia', ...cols, 'origen'];
+      toLine = (r) => [r.day, ...cols.map((c) => num(r[c])), text(originLabel(parseRescue(r.rescue)))].join(sep);
     } else {
       stmt = db.prepare('SELECT ts, type, message FROM events WHERE ts >= ? AND ts < ? ORDER BY ts');
       params = [dayStart(fromDay), dayStart(nextDay(toDay))];

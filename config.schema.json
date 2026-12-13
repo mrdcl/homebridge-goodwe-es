@@ -3,7 +3,7 @@
   "pluginType": "platform",
   "singular": true,
   "customUi": true,
-  "headerDisplay": "Lectura local del inversor GoodWe ES por UDP, historial en SQLite, panel web, exportación CSV y alertas. Sin nube y sin dependencias.",
+  "headerDisplay": "Lectura local del inversor GoodWe ES por UDP, historial en SQLite, panel web, exportación CSV, alertas y rescate manual de huecos. Sin nube salvo que actives el rescate desde SEMS+; sin dependencias.",
   "schema": {
     "type": "object",
     "required": ["host"],
@@ -79,6 +79,23 @@
               "batteryMax": { "title": "Límite batería (°C)", "type": "number", "default": 45, "description": "0 = no vigilar" },
               "hysteresis": { "title": "Histéresis (°C)", "type": "number", "default": 3, "minimum": 0, "description": "La alerta se apaga al bajar este margen por debajo del límite." },
               "cooldownMinutes": { "title": "No repetir antes de (min)", "type": "integer", "default": 30, "minimum": 0 }
+            }
+          }
+        }
+      },
+      "rescue": {
+        "title": "Rescate de datos (huecos del historial)",
+        "type": "object",
+        "description": "El inversor no guarda historial legible por la red local. Para rellenar los huecos (Homebridge o el inversor sin conexión) el plugin puede descargar las curvas por minuto y los totales diarios de la nube SEMS+ de GoodWe. Sin cuenta SEMS+ solo estima la energía solar con el contador del inversor. El rescate se inicia a mano desde el panel web.",
+        "properties": {
+          "sems": {
+            "title": "Cuenta SEMS+",
+            "type": "object",
+            "properties": {
+              "enabled": { "title": "Usar SEMS+", "type": "boolean", "default": false },
+              "account": { "title": "Correo de la cuenta SEMS+", "type": "string", "format": "email" },
+              "password": { "title": "Clave de SEMS+", "type": "string", "x-schema-form": { "type": "password" }, "description": "Solo se usa al rescatar datos; se envía a GoodWe cifrada como lo hace su app web." },
+              "stationId": { "title": "ID de la planta (opcional)", "type": "string", "description": "Vacío usa la primera planta de la cuenta." }
             }
           }
         }

@@ -53,6 +53,13 @@ function dayStart(key) {
 }
 
 const round = (v, digits = 3) => Math.round(v * 10 ** digits) / 10 ** digits;
+const DAILY_KEYS = new Set(['day', ...DAILY_COLUMNS.map(([c]) => c)]);
+
+// Keeps only the columns the recorder writes (rows read with SELECT * also carry
+// the rescue marker, which node:sqlite would reject as an unknown parameter).
+function dailyRecord(row) {
+  return Object.fromEntries(Object.entries(row).filter(([k]) => DAILY_KEYS.has(k)));
+}
 
 function openDatabase(file, readOnly = false) {
   const db = new DatabaseSync(file, { readOnly });
@@ -83,6 +90,11 @@ class Storage {
       );
       CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
     `);
+    // 1.5.0: where a row came from. readings.source: NULL = read locally,
+    // 'sems' = downloaded from SEMS+. daily.rescue: JSON describing what a manual
+    // rescue added to that day (NULL = local data only).
+    this.ensureColumn('readings', 'source', 'TEXT');
+    this.ensureColumn('daily', 'rescue', 'TEXT');
     const cols = READING_COLUMNS.map(([c]) => c);
     this.insertReading = this.db.prepare(
       `INSERT OR REPLACE INTO readings (ts, ${cols.join(', ')}) VALUES (?${', ?'.repeat(cols.length)})`);
@@ -92,10 +104,25 @@ class Storage {
        ON CONFLICT(day) DO UPDATE SET ${dcols.map((c) => `${c} = excluded.${c}`).join(', ')}`);
     this.getDailyStmt = this.db.prepare('SELECT * FROM daily WHERE day = ?');
     this.insertEventStmt = this.db.prepare('INSERT INTO events (ts, type, message) VALUES (?, ?, ?)');
+    // Never overwrites a local reading at the same second.
+    this.insertRescuedStmt = this.db.prepare(
+      'INSERT OR IGNORE INTO readings (ts, ppv, house, pgrid, pbattery, soc, source) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  }
+
+  ensureColumn(table, column, type) {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
 
   addReading(ts, data) {
     this.insertReading.run(ts, ...READING_COLUMNS.map(([, , fn]) => fn(data) ?? null));
+  }
+
+  // Returns 1 when the row was inserted, 0 when that second already existed.
+  addRescuedReading(ts, r, source) {
+    return Number(this.insertRescuedStmt.run(ts, r.ppv, r.house, r.pgrid, r.pbattery, r.soc ?? null, source).changes);
   }
 
   getDaily(day) {
@@ -103,7 +130,7 @@ class Storage {
   }
 
   upsertDaily(row) {
-    this.upsertDailyStmt.run(row);
+    this.upsertDailyStmt.run(dailyRecord(row));
   }
 
   addEvent(type, message) {
@@ -150,7 +177,7 @@ class Recorder {
   newDay(key, data, first) {
     const row = this.storage.getDaily(key);
     if (row) {
-      return { ...row, day: key };
+      return { ...dailyRecord(row), day: key };
     }
     return {
       day: key,
@@ -228,6 +255,17 @@ class Recorder {
     this.storage.upsertDaily(row);
   }
 
+  // Re-reads today's row after a rescue changed it, so the next flush keeps it.
+  reloadToday() {
+    if (!this.today) {
+      return;
+    }
+    const row = this.storage.getDaily(this.today.day);
+    if (row) {
+      this.today = { ...this.today, ...dailyRecord(row) };
+    }
+  }
+
   todaySummary() {
     if (!this.today) {
       return undefined;
@@ -240,4 +278,6 @@ class Recorder {
   }
 }
 
-module.exports = { Storage, Recorder, openDatabase, dayKey, dayStart, READING_COLUMNS, DAILY_COLUMNS };
+module.exports = {
+  Storage, Recorder, openDatabase, dayKey, dayStart, dailyRecord, READING_COLUMNS, DAILY_COLUMNS, MAX_INTEGRATION_GAP_S,
+};

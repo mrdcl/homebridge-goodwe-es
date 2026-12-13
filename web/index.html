@@ -104,6 +104,13 @@ summary { cursor: pointer; color: var(--text-2); font-weight: 500; }
 .alert-on { color: var(--critical); font-weight: 600; }
 .note { color: var(--muted); font-size: 11px; margin-top: 4px; }
 .compact footer { display: none; }
+.badge { display: inline-block; font-size: 10px; line-height: 1.5; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border); color: var(--text-2); background: var(--surface-2); }
+.badge.est { border-style: dashed; }
+td.origin { text-align: left; }
+.gaps { margin: 6px 0 0; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
+.gaps li { padding: 3px 0; border-bottom: 1px solid var(--grid); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.gaps li:last-child { border-bottom: 0; }
+.rescue-log { font: 11px/1.4 ui-monospace, Consolas, monospace; color: var(--text-2); white-space: pre-wrap; margin-top: 6px; max-height: 160px; overflow-y: auto; }
 </style>
 </head>
 <body>
@@ -134,6 +141,19 @@ summary { cursor: pointer; color: var(--text-2); font-weight: 500; }
       </select></label>
       <button class="btn" type="submit">Descargar</button>
     </form>
+  </details>
+  <details id="rescue">
+    <summary>Rescatar datos <span id="gap-summary"></span></summary>
+    <div class="note">Rellena los huecos del historial (plugin, Homebridge o inversor sin conexión). Usa, por orden:
+      las curvas por minuto de SEMS+ (si configuraste tu cuenta en «Rescate de datos»), los totales diarios de SEMS+
+      y el contador de energía solar del inversor (solo kWh solares, repartidos por horas de sol). Lo rescatado queda marcado.</div>
+    <ul class="gaps" id="gap-list"></ul>
+    <form class="form-row" id="rescue-form">
+      <label>Desde <input type="date" name="from" required></label>
+      <label>Hasta <input type="date" name="to" required></label>
+      <button class="btn" type="submit" id="rescue-btn">Rescatar</button>
+    </form>
+    <div id="rescue-log" class="rescue-log"></div>
   </details>
   <details id="alerts">
     <summary>Alertas <span id="alert-summary"></span></summary>
@@ -179,6 +199,17 @@ const hhmm = (ts) => { const d = new Date(ts * 1000); return `${pad(d.getHours()
 const shortDay = (key) => { const [, m, d] = key.split('-'); return `${Number(d)}/${Number(m)}`; };
 const color = (v) => `var(--${v})`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ORIGIN = {
+  'sems-curve': ['SEMS+ curva', 'Rescatado de las curvas por minuto de SEMS+'],
+  'sems-daily': ['SEMS+ diario', 'Totales del día descargados de SEMS+'],
+  counters: ['Estimado', 'Energía solar estimada con el contador del inversor, repartida por horas de sol'],
+};
+const originBadges = (resc) => (resc && resc.src ? resc.src : []).map((k) => {
+  const [label, title] = ORIGIN[k] || [k, k];
+  return `<span class="badge${k === 'counters' ? ' est' : ''}" title="${esc(title)}">${esc(label)}</span>`;
+}).join(' ');
+const originText = (resc) => (resc && resc.src ? resc.src.map((k) => (ORIGIN[k] || [k])[0]).join(' + ') : '');
+const duration = (s) => s >= 86400 ? `${fmt(s / 86400, 1)} días` : s >= 3600 ? `${fmt(s / 3600, 1)} h` : `${Math.round(s / 60)} min`;
 
 async function api(path) {
   const r = await fetch(path, { cache: 'no-store' });
@@ -304,6 +335,17 @@ function lineChart(container, { title, rows, series, unit, step = 60, height = 1
     svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)" ${v === 0 ? 'stroke-width="1.5"' : ''}/>`;
     svg += `<text x="${m.l - 5}" y="${Y(v) + 3}" text-anchor="end">${fmt(v)}${unit === '%' ? '%' : ''}</text>`;
   }
+  // Shade time that was rescued from SEMS+.
+  if (rows.some((r) => r.rescued)) {
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].rescued) continue;
+      let j = i;
+      while (j + 1 < rows.length && rows[j + 1].rescued && rows[j + 1].t - rows[j].t <= gap) j++;
+      const a = X(rows[i].t), b = X(rows[j].t + step);
+      svg += `<rect x="${a}" y="${m.t}" width="${Math.max(1, Math.min(b, W - m.r) - a)}" height="${H - m.t - m.b}" fill="var(--accent)" opacity="0.08"/>`;
+      i = j;
+    }
+  }
   const spanH = (x1 - x0) / 3600;
   const nT = Math.max(2, Math.floor((W - m.l) / 70));
   for (let i = 0; i <= nT; i++) {
@@ -339,7 +381,7 @@ function lineChart(container, { title, rows, series, unit, step = 60, height = 1
     xh.setAttribute('x1', X(r.t)); xh.setAttribute('x2', X(r.t)); xh.setAttribute('visibility', 'visible');
     const d = new Date(r.t * 1000);
     placeTip(box, tip, (X(r.t) / W) * rect.width,
-      `<b>${d.toLocaleDateString('es-CL')} ${hhmm(r.t)}</b>` +
+      `<b>${d.toLocaleDateString('es-CL')} ${hhmm(r.t)}${r.rescued ? ' · rescatado de SEMS+' : ''}</b>` +
       series.map((s) => `<div><span class="swatch" style="background:${color(s.color)}"></span>${s.label}: ${fmt(r[s.key], digits)} ${unit}${s.hint ? ' ' + s.hint(r[s.key]) : ''}</div>`).join(''));
   });
   el.addEventListener('pointerleave', () => { xh.setAttribute('visibility', 'hidden'); tip.style.display = 'none'; });
@@ -375,6 +417,7 @@ function barChart(container, { title, rows, series, unit, height = 220 }) {
       // Rounded top, square base.
       svg += h > 0 ? `<path d="M${x},${Y(0)} V${y + rad} Q${x},${y} ${x + rad},${y} H${x + bw - rad} Q${x + bw},${y} ${x + bw},${y + rad} V${Y(0)} Z" fill="${color(s.color)}"/>` : '';
     });
+    if (r.rescue) svg += `<circle cx="${m.l + i * band + band / 2}" cy="${m.t + 3}" r="2.5" fill="var(--muted)"><title>${esc(originText(r.rescue))}</title></circle>`;
     if (i % every === 0) svg += `<text x="${m.l + i * band + band / 2}" y="${H - 4}" text-anchor="middle">${shortDay(r.day)}</text>`;
     svg += `<rect data-i="${i}" x="${m.l + i * band}" y="0" width="${band}" height="${H - m.b}" fill="transparent"/>`;
   });
@@ -388,7 +431,8 @@ function barChart(container, { title, rows, series, unit, height = 220 }) {
     const r = rows[i];
     const rect = el.getBoundingClientRect();
     placeTip(box, tip, ((m.l + (Number(i) + 0.5) * band) / W) * rect.width,
-      `<b>${r.day}</b>` + series.map((s) => `<div><span class="swatch" style="background:${color(s.color)}"></span>${s.label}: ${fmt(r[s.key], 2)} ${unit}</div>`).join(''));
+      `<b>${r.day}</b>` + series.map((s) => `<div><span class="swatch" style="background:${color(s.color)}"></span>${s.label}: ${fmt(r[s.key], 2)} ${unit}</div>`).join('') +
+      (r.rescue ? `<div>Rescatado: ${esc(originText(r.rescue))}</div>` : ''));
   });
   el.addEventListener('pointerleave', () => { tip.style.display = 'none'; });
 }
@@ -400,7 +444,7 @@ async function renderLiveChart(main) {
   main.innerHTML = '';
   const signed = (pos, neg) => (v) => v > 0 ? `(${pos})` : v < 0 ? `(${neg})` : '';
   lineChart(main, {
-    title: 'Potencia (W)', rows: data.rows, unit: 'W', step: data.step,
+    title: 'Potencia (W)' + (data.rows.some((r) => r.rescued) ? ' · zona sombreada: rescatado de SEMS+' : ''), rows: data.rows, unit: 'W', step: data.step,
     height: Math.max(150, Math.min(260, innerHeight - 200)),
     series: [
       { key: 'ppv', label: 'Solar', color: 's2' },
@@ -436,11 +480,12 @@ async function renderDaily(main, asChart) {
   const outage = (s) => (s ? `${Math.round(s / 60)} min` : '–');
   main.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Día</th><th>Solar kWh</th><th>Consumo kWh</th>
     <th>Importado kWh</th><th>Exportado kWh</th><th>Carga kWh</th><th>Descarga kWh</th><th>SOC mín–máx</th>
-    <th>T° máx inv.</th><th>T° máx bat.</th><th>Pico solar W</th><th>Corte</th></tr></thead><tbody>` +
+    <th>T° máx inv.</th><th>T° máx bat.</th><th>Pico solar W</th><th>Corte</th><th>Origen</th></tr></thead><tbody>` +
     rows.map((r) => `<tr><td>${r.day}</td><td>${fmt(r.pv_kwh, 1)}</td><td>${fmt(r.load_kwh, 1)}</td><td>${fmt(r.import_kwh, 2)}</td>
       <td>${fmt(r.export_kwh, 2)}</td><td>${fmt(r.charge_kwh, 2)}</td><td>${fmt(r.discharge_kwh, 2)}</td>
       <td>${fmt(r.min_soc)}–${fmt(r.max_soc)} %</td><td>${fmt(r.max_temp_inverter, 1)}</td><td>${fmt(r.max_temp_battery, 1)}</td>
-      <td>${fmt(r.max_pv_w)}</td><td>${outage(r.outage_s)}</td></tr>`).join('') + '</tbody></table></div>';
+      <td>${fmt(r.max_pv_w)}</td><td>${outage(r.outage_s)}</td><td class="origin">${r.rescue ? originBadges(r.rescue) : 'Local'}</td></tr>`).join('') + '</tbody></table></div>' +
+    (rows.some((r) => r.rescue) ? '<div class="note">Los días con etiqueta tienen datos rescatados; «Estimado» es solo la energía solar calculada con el contador del inversor.</div>' : '');
 }
 
 let renderSeq = 0;
@@ -497,6 +542,58 @@ async function postAction(path, label) {
 }
 $('#test-push').addEventListener('click', () => postAction('api/test-alert', 'Enviando'));
 $('#test-hk').addEventListener('click', () => postAction('api/test-homekit', 'Activando sensor'));
+
+// ---------- rescue ----------
+$('#rescue-form [name=to]').value = today;
+$('#rescue-form [name=from]').value = isoDay(new Date(Date.now() - 30 * 86400000));
+let rescuePoll;
+async function loadGaps() {
+  try {
+    const g = await api('api/gaps?days=92');
+    const list = $('#gap-list');
+    $('#gap-summary').textContent = g.gaps.length ? `(${g.gaps.length} hueco${g.gaps.length > 1 ? 's' : ''})` : '';
+    list.innerHTML = g.gaps.length ? g.gaps.map((x) => `<li><span>${new Date(x.start * 1000).toLocaleString('es-CL')} → ${new Date(x.end * 1000).toLocaleString('es-CL')}</span>
+      <span class="note" style="margin:0">${duration(x.seconds)}</span>${x.rescued.length ? originBadges({ src: x.rescued }) : '<span class="badge">sin rescatar</span>'}</li>`).join('')
+      : '<li class="note">No hay huecos en los últimos 92 días.</li>';
+    if (g.gaps.length) $('#rescue-form [name=from]').value = g.gaps[g.gaps.length - 1].from;
+    if (!g.semsConfigured) $('#rescue-log').textContent = 'SEMS+ no está configurado: solo se puede estimar la energía solar con el contador del inversor.';
+    showRescue(g);
+  } catch (err) {
+    $('#gap-list').innerHTML = `<li class="note">${esc(err.message)}</li>`;
+  }
+}
+function showRescue(st) {
+  const job = st.last;
+  $('#rescue-btn').disabled = !!st.running;
+  if (job) {
+    $('#rescue-log').textContent = [`Rescate ${job.from} → ${job.to}${st.running ? ' (en curso…)' : ''}`, ...job.log, job.error ? 'Error: ' + job.error : ''].filter(Boolean).join('\n');
+  }
+  clearTimeout(rescuePoll);
+  if (st.running) {
+    rescuePoll = setTimeout(async () => {
+      const s = await api('api/rescue');
+      showRescue(s);
+      if (!s.running) { loadGaps(); render(); }
+    }, 2000);
+  }
+}
+$('#rescue-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    const r = await fetch('api/rescue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: f.get('from'), to: f.get('to') }) });
+    const body = await r.json();
+    if (!r.ok || body.error) throw new Error(body.error || 'HTTP ' + r.status);
+    if (!body.started) { $('#rescue-log').textContent = body.message; return; }
+    const st = await api('api/rescue');
+    showRescue(st);
+    if (!st.running) { loadGaps(); render(); }
+  } catch (err) {
+    $('#rescue-log').textContent = 'Error: ' + err.message;
+  }
+});
+$('#rescue').addEventListener('toggle', (e) => { if (e.target.open) loadGaps(); });
+if (location.hash === '#rescue') { $('#rescue').open = true; }
 
 syncControls();
 refreshStatus().then(render);

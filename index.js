@@ -128,6 +128,7 @@ class GoodWeESPlatform {
 
   start() {
     this.setupHistory();
+    this.setupRescue();
     this.setupAlerts();
     this.sensors = this.sensorDefinitions().map((def) => this.setupSensor(def));
     this.updateAlertSensors();
@@ -165,6 +166,21 @@ class GoodWeESPlatform {
     }
   }
 
+  // Manual gap rescue (SEMS+ cloud and inverter counters); needs the history DB.
+  setupRescue() {
+    if (!this.storage) {
+      return;
+    }
+    const { Rescuer } = require('./rescue');
+    this.rescuer = new Rescuer({
+      storage: this.storage,
+      recorder: this.recorder,
+      sems: this.config.rescue?.sems ?? {},
+      rawInterval: this.recorder.rawInterval,
+      log: this.log,
+    });
+  }
+
   setupAlerts() {
     const { Notifier, AlertMonitor } = require('./alerts');
     this.notifier = new Notifier(this.config.notify, this.log);
@@ -193,6 +209,7 @@ class GoodWeESPlatform {
       getStatus: () => this.status(),
       onTestAlert: () => this.alerts.test(),
       onTestHomeKit: () => this.testHomeKit(),
+      rescuer: this.rescuer,
     });
     this.webServer.start();
   }
@@ -216,6 +233,7 @@ class GoodWeESPlatform {
       current: this.latest ?? null,
       today: this.recorder?.todaySummary() ?? null,
       history: !!this.storage,
+      rescue: this.rescuer ? { semsConfigured: this.rescuer.status().semsConfigured, running: this.rescuer.running } : null,
       alerts: this.alerts.state(),
     };
   }

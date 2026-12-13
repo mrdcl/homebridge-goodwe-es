@@ -10,7 +10,9 @@
       <a id="gw-csv-daily" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">CSV resumen diario</a>
       <button id="gw-test" class="btn btn-secondary btn-sm" type="button">Notificación de prueba</button>
       <button id="gw-test-hk" class="btn btn-secondary btn-sm" type="button">Probar sensor HomeKit</button>
+      <a id="gw-rescue" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">Rescatar datos</a>
     </div>
+    <div id="gw-gaps" class="mt-2" style="display:none"></div>
     <small class="form-text text-muted mt-2">
       Para incrustar el panel en otro dashboard (cualquier widget <i>iframe</i>) usa la URL <code id="gw-url"></code>.
       Opciones de URL: <code>?view=live|daily</code>, <code>&amp;mode=table|chart</code>, <code>&amp;compact=1</code>,
@@ -31,6 +33,7 @@
   const weekAgo = day(new Date(Date.now() - 6 * 86400000));
   document.getElementById('gw-url').textContent = base + '?compact=1';
   document.getElementById('gw-open').href = base;
+  document.getElementById('gw-rescue').href = base + '#rescue';
   document.getElementById('gw-csv-raw').href = `${base}export.csv?type=raw&from=${weekAgo}&to=${today}&format=excel`;
   document.getElementById('gw-csv-daily').href = `${base}export.csv?type=daily&from=2000-01-01&to=${today}&format=excel`;
 
@@ -38,7 +41,7 @@
   if (!(cfg.web && cfg.web.enabled)) {
     statusEl.textContent = 'El panel web está desactivado. Actívalo en «Panel web» (más abajo), guarda y reinicia Homebridge ' +
       'para ver el estado, exportar CSV y probar las alertas desde aquí.';
-    document.querySelectorAll('#gw-open, #gw-csv-raw, #gw-csv-daily, #gw-test, #gw-test-hk').forEach((el) => {
+    document.querySelectorAll('#gw-open, #gw-csv-raw, #gw-csv-daily, #gw-test, #gw-test-hk, #gw-rescue').forEach((el) => {
       el.classList.add('disabled');
       el.setAttribute('aria-disabled', 'true');
       el.style.pointerEvents = 'none';
@@ -55,6 +58,18 @@
         `<br><small class="text-muted">Historial: ${s.history ? 'activo' : 'desactivado'} · Alertas: corte ${a.outageEnabled ? 'sí' : 'no'},` +
         ` temperatura ${a.temperatureEnabled ? 'sí' : 'no'} · Push: ${(a.channels || []).join(', ') || 'ninguno'}</small>`
       : 'El plugin aún no tiene lecturas del inversor.';
+    try {
+      const g = await (await fetch(base + 'api/gaps?days=31', { cache: 'no-store' })).json();
+      const open = (g.gaps || []).filter((x) => !x.rescued.length);
+      if (open.length) {
+        const el = document.getElementById('gw-gaps');
+        el.style.display = '';
+        el.innerHTML = `<small class="text-warning">${open.length} hueco(s) sin rescatar en el historial de los últimos 31 días.` +
+          ` Usa «Rescatar datos» para completarlos${g.semsConfigured ? '' : ' (configura tu cuenta SEMS+ en «Rescate de datos» para recuperar las curvas)'}.</small>`;
+      }
+    } catch {
+      // older plugin version or history disabled
+    }
   } catch (err) {
     statusEl.textContent = `No se pudo conectar con ${base} (¿plugin reiniciado con el panel web activo? ¿UI abierta por https?).`;
   }

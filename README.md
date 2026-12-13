@@ -2,7 +2,7 @@
 
 [![verified-by-homebridge](https://img.shields.io/badge/homebridge-verified-blueviolet?color=%23491F59&style=for-the-badge&logoColor=%23FFFFFF&logo=homebridge)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
 
-Local Homebridge plugin for **GoodWe ES / EM hybrid inverters** (for example GW5048D-ES). It reads the inverter over the LAN with the AA55 UDP protocol on port 8899. No cloud account, no SEMS portal, and no npm dependencies.
+Local Homebridge plugin for **GoodWe ES / EM hybrid inverters** (for example GW5048D-ES). It reads the inverter over the LAN with the AA55 UDP protocol on port 8899. No cloud account and no npm dependencies; the SEMS+ cloud is only used if you turn on the optional gap rescue.
 
 *Versión en español más abajo.*
 
@@ -21,6 +21,7 @@ Local Homebridge plugin for **GoodWe ES / EM hybrid inverters** (for example GW5
   - Covers raw readings, daily summaries or events.
   - Streamed, so there is no row limit.
   - Excel-friendly or standard format.
+- **Manual gap rescue** (see below): fills holes in the history from GoodWe's SEMS+ cloud or the inverter's own counter, and marks what was rescued.
 - **Alerts** for grid outage (and its restoration) and for inverter or battery over-temperature.
   - Each alert is a HomeKit contact sensor (closed = normal, open = alert), so the Home app can notify you.
   - Optional push channels: [Pushover](https://pushover.net), [ntfy](https://ntfy.sh), Telegram, or a generic webhook (n8n, Home Assistant, …).
@@ -131,6 +132,20 @@ CSV export URL: `http://<homebridge-ip>:8582/export.csv?type=raw|daily|events&fr
 - There is no login, so anyone on your network can read the data. Set `web.bind` to `127.0.0.1` to listen only on the Homebridge host.
 - The test actions (`POST /api/test-alert`, `POST /api/test-homekit`) are only accepted from pages served by the same host (the dashboard or the Homebridge UI) under a local name or IP. A web page you visit elsewhere cannot trigger them through your browser.
 
+### Rescuing gaps in the history
+
+When the Homebridge host, the plugin or the inverter is offline, the history has a hole. The inverter keeps no history that can be read over the LAN, so the plugin can fill it, on demand, from:
+
+1. **SEMS+ 1-minute curves** (solar, house, grid, battery, SOC), if your inverter uploads to GoodWe's SEMS+ cloud and you enter that account in *Rescate de datos → Cuenta SEMS+*. Readings come in as they are; local readings are never overwritten.
+2. **SEMS+ daily totals**, for days the cloud has no curve for. Obviously wrong values (more than the plant could produce) are ignored.
+3. **The inverter's lifetime PV counter**: the solar energy produced during the gap that the cloud does not explain is spread over the gap's daylight hours (06–21 h). This needs no account, but only recovers solar kWh, not the curve, consumption or grid figures.
+
+Start it from the dashboard: *Rescatar datos* lists the gaps of the last 92 days, pick a date range (max 92 days) and press *Rescatar*. The settings page warns about unrescued gaps and links there. Running it again recomputes the same days instead of adding twice.
+
+What was rescued is **marked**: shaded zone in the power chart, *Origen* column in the daily table (*SEMS+ curva*, *SEMS+ diario*, *Estimado*), a dot over the day in the daily chart, and an `origen` column in both CSV exports.
+
+Notes: the SEMS+ API is the one GoodWe's web app uses; it is undocumented and may change. Accounts with two-step verification on login are not supported. The password is only used during a rescue and is sent to GoodWe hashed the same way their web app does it.
+
 ### Outage detection
 
 The grid counts as down when the inverter reports off-grid mode, or when grid voltage drops below `voltageThreshold`. Both the outage and the restoration must hold for the debounce time before an alert is sent. The "restored" message includes how long the outage lasted.
@@ -147,7 +162,7 @@ MIT
 
 ## Español
 
-Plugin de Homebridge que lee **localmente** los inversores híbridos **GoodWe ES/EM** por UDP (protocolo AA55, puerto 8899). No usa la nube y no tiene dependencias.
+Plugin de Homebridge que lee **localmente** los inversores híbridos **GoodWe ES/EM** por UDP (protocolo AA55, puerto 8899). No usa la nube (salvo el rescate opcional desde SEMS+) y no tiene dependencias.
 
 ### Qué incluye
 
@@ -158,6 +173,7 @@ Plugin de Homebridge que lee **localmente** los inversores híbridos **GoodWe ES
 - **Historial en SQLite** con intervalo y retención configurables, más un resumen diario que se conserva siempre. La base de datos queda siempre en `goodwe-es-data/goodwe.db` dentro del directorio de Homebridge (la opción `dbPath` se eliminó en 1.3.2 y se ignora).
 - **Panel web en la red local** (puerto 8582), con vistas actual y diaria, en tabla o gráfico. Desde 1.4.0 viene **desactivado**: actívalo en *Panel web → Activar panel web* y reinicia Homebridge. Lo necesitan también la exportación CSV y los botones de prueba de la página de ajustes. No tiene contraseña: si quieres que solo responda en el propio servidor, usa `bind: 127.0.0.1`. Las acciones de prueba solo se aceptan desde el mismo panel o desde la interfaz de Homebridge.
 - **Exportación CSV** por rango de fechas, sin límite de filas.
+- **Rescate manual de huecos del historial** (Homebridge, el plugin o el inversor sin conexión). El inversor no guarda historial legible por la red, así que el plugin, cuando tú lo pides desde el panel (*Rescatar datos*), usa en este orden: las curvas por minuto de la nube **SEMS+** de GoodWe (opcional, con tu cuenta en *Rescate de datos → Cuenta SEMS+*), los totales diarios de SEMS+ y el contador de energía solar del inversor (solo kWh solares, repartidos por horas de sol). Lo rescatado queda **marcado** en el gráfico, en la tabla diaria (columna *Origen*: SEMS+ curva, SEMS+ diario, Estimado) y en el CSV (columna `origen`). Repetir el rescate recalcula, no suma dos veces.
 - **Alertas**
   - Cubren corte de luz (y su regreso) y temperatura alta.
   - Se reciben por sensores de contacto en la app Casa, y opcionalmente por Pushover, ntfy, Telegram o un webhook.
